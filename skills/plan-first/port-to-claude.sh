@@ -112,6 +112,8 @@ One reviewer process per reviewer, all launched before collection: **one** for `
 
 Before launching: the Phase 5 gate log exists; name its path in the prompt. Reviewers judge T1 from the log and spend their tokens on T2-T7 and the other rubrics, not on re-running gates.
 
+Deadline: each `claude -p` process has a wall-clock deadline of 600 seconds by default; `PLAN_FIRST_DEADLINE` (seconds) overrides it. At expiry the runner kills the process, exits non-zero and records the pass as `notRun` - never PASS. In the pi runtime the equivalent bound is 20 minutes.
+
 Model: `REVIEW_MODEL` (default `sonnet`) is passed to every launch - spec critic, adversarial reviewer, personas. A different model for review is a recorded decision; omitting `--model` silently reverts it. `scripts/review.sh` reads the env var, so export it once per run.
 
 The prompt holds:
@@ -155,7 +157,9 @@ Model routing (Claude Code aliases; pin models, never rely on the default):
 - Escalation to strong: a `risk: high` task, or cycle 2 ending in BLOCK on the same task → `opus`. The cycle-3 stop rule still applies after escalation.
 - Reviewers: `REVIEW_MODEL` (default `sonnet`, `review.md`). Planner/coordinator: the interactive session's model.
 
-Launch: `scripts/build-run.sh <change-id> <N>` - one fresh `claude -p` process per implementer run, report at `changes/<change-id>/reviews/build-stop-<N>.md` (the coordinator pins N). Exit 0 = stop report written; anything else = read `tasks.md` and the gate logs before any relaunch, no blind respawn. No `claude` CLI → the coordinator runs Phases 5-6 inline in its own session and writes `reviewedBy: inline (no subagents)` in every review header. Degraded mode is stated, never silent. The process prompt holds:
+Launch: `scripts/build-run.sh <change-id> <N>` - one fresh `claude -p` process per implementer run, report at `changes/<change-id>/reviews/build-stop-<N>.md` (the coordinator pins N). Exit 0 = stop report written; anything else = read `tasks.md` and the gate logs before any relaunch, no blind respawn. No `claude` CLI → the coordinator runs Phases 5-6 inline in its own session and writes `reviewedBy: inline (no subagents)` in every review header. Degraded mode is stated, never silent.
+
+Deadline: every build run has a wall-clock deadline of 600 seconds by default (`PLAN_FIRST_DEADLINE`, seconds, overrides it). At expiry the runner kills the process and the run counts as `notRun` - read `tasks.md` and the gate logs, never as a finished pass. The process prompt holds:
 
 ```
 Repo: <abs path>. Change: changes/<change-id>/ (approved). Run Phase 5 and Phase 6 of the
@@ -219,6 +223,24 @@ change=${2:?change id, e.g. add-dark-mode}
 label=${3:?task-N (N = task number) | ship | spec}
 base=${4:-HEAD~1}
 
+# PLAN_FIRST_DEADLINE: wall-clock cap per claude -p process, in seconds (default 600).
+deadline=${PLAN_FIRST_DEADLINE:-600}
+case $deadline in
+  ''|*[!0-9]*)
+    echo "error: PLAN_FIRST_DEADLINE must be a positive integer number of seconds, got '$deadline'" >&2
+    exit 2 ;;
+esac
+[ "$deadline" -gt 0 ] || {
+  echo "error: PLAN_FIRST_DEADLINE must be a positive integer number of seconds, got '$deadline'" >&2
+  exit 2
+}
+
+alive() { # true while pid exists and is not a zombie (kill -0 succeeds on zombies)
+  kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
+
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 skill=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -262,7 +284,6 @@ trap 'rm -f "$prompt"' EXIT
 } > "$prompt"
 
 tmp=$(mktemp)
-rc=0
 # env -u CLAUDECODE: nested claude -p refuses to start otherwise
 env -u CLAUDECODE claude -p "$(cat "$prompt")" \
   --model "${REVIEW_MODEL:-sonnet}" \
@@ -270,7 +291,33 @@ env -u CLAUDECODE claude -p "$(cat "$prompt")" \
   --allowed-tools "Read" "Grep" "Glob" "Bash" \
   --disallowed-tools "Edit" "Write" "NotebookEdit" \
   --no-session-persistence \
-  --output-format text > "$tmp" 2>"$tmp.err" || rc=$?
+  --output-format text > "$tmp" 2>"$tmp.err" &
+pid=$!
+
+# Watchdog: ${deadline}s wall clock. At expiry: TERM, then KILL, and the pass is notRun.
+# shortcut: the kill reaches the claude process only; tool children it started can
+# outlive the runner (no process group, no timeout/gtimeout on a bare macOS).
+start=$(date +%s)
+expired=0
+while alive "$pid"; do
+  if [ $(( $(date +%s) - start )) -ge "$deadline" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$pid" 2>/dev/null || true
+    expired=1
+    break
+  fi
+  sleep 1
+done
+rc=0
+wait "$pid" 2>/dev/null || rc=$?
+
+if [ "$expired" -eq 1 ]; then
+  echo "review FAILED (watchdog rc 124): deadline ${deadline}s expired for $persona $change $label - record as notRun, not PASS" >&2
+  sed -n 1,20p "$tmp.err" >&2
+  rm -f "$tmp" "$tmp.err"
+  exit 1
+fi
 
 if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then
   mv "$tmp" "$report"
@@ -298,6 +345,24 @@ set -euo pipefail
 
 change=${1:?change id, e.g. add-dark-mode}
 run=${2:?run number, e.g. 1}
+
+# PLAN_FIRST_DEADLINE: wall-clock cap per claude -p process, in seconds (default 600).
+deadline=${PLAN_FIRST_DEADLINE:-600}
+case $deadline in
+  ''|*[!0-9]*)
+    echo "error: PLAN_FIRST_DEADLINE must be a positive integer number of seconds, got '$deadline'" >&2
+    exit 2 ;;
+esac
+[ "$deadline" -gt 0 ] || {
+  echo "error: PLAN_FIRST_DEADLINE must be a positive integer number of seconds, got '$deadline'" >&2
+  exit 2
+}
+
+alive() { # true while pid exists and is not a zombie (kill -0 succeeds on zombies)
+  kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 skill=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -321,6 +386,8 @@ Work tasks in order; run the gate suite in bash and write changes/$change/review
 per task (header gates@<commit>, counts pasted from the output); launch reviewers with
 $skill/scripts/review.sh, one process per persona, and read every report before marking a task [x].
 Run the Remediation Loop inside this session on BLOCK findings.
+No command runs longer than 60 s (timeout 60 / gtimeout 60; macOS has no timeout by default).
+Do not search outside the repo.
 Stop and report at: a checkpoint due, a Discovered Task needing approval, cycle 2 ending in BLOCK
 on the same task (escalation), cycle 3 reached, a fix needing work outside the change / a leaked
 secret / an irreversible operation, or the last task [x]. Say which, and what you need.
@@ -329,12 +396,38 @@ The printed text is the stop report; write it to $report.
 EOF
 
 tmp=$(mktemp)
-rc=0
+# env -u CLAUDECODE: nested claude -p refuses to start otherwise
 env -u CLAUDECODE claude -p "$(cat "$prompt")" \
   --model "${IMPLEMENT_MODEL:-sonnet}" \
   --permission-mode acceptEdits \
   --allowed-tools "Read" "Write" "Edit" "Grep" "Glob" "Bash" \
-  --output-format text > "$tmp" 2>"$tmp.err" || rc=$?
+  --output-format text > "$tmp" 2>"$tmp.err" &
+pid=$!
+
+# Watchdog: ${deadline}s wall clock. At expiry: TERM, then KILL, and the run is notRun.
+# shortcut: the kill reaches the claude process only; tool children it started can
+# outlive the runner (no process group, no timeout/gtimeout on a bare macOS).
+start=$(date +%s)
+expired=0
+while alive "$pid"; do
+  if [ $(( $(date +%s) - start )) -ge "$deadline" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$pid" 2>/dev/null || true
+    expired=1
+    break
+  fi
+  sleep 1
+done
+rc=0
+wait "$pid" 2>/dev/null || rc=$?
+
+if [ "$expired" -eq 1 ]; then
+  echo "build run FAILED (watchdog rc 124): deadline ${deadline}s expired for $change run $run - read tasks.md and the gate logs, no blind respawn" >&2
+  sed -n 1,20p "$tmp.err" >&2
+  rm -f "$tmp" "$tmp.err"
+  exit 1
+fi
 
 if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then
   mv "$tmp" "$report"
