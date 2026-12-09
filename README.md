@@ -9,23 +9,25 @@ skills/plan-first/            source of truth (pi): SKILL.md, references/, port-
 ports/claude/.claude/         generated Claude Code port (do not edit by hand)
   skills/plan-first/          SKILL.md, references/, scripts/review.sh, scripts/build-run.sh
   commands/                   /spec, /build, /ship-change, /fix
+bin/setup                     runtime check + install
 bin/port-skills               skills/* -> ports/claude
 bin/install-claude-skills     ports/claude/.claude -> ~/.claude
 ```
 
 `ports/` is committed so the diff of a port is reviewable: edit the pi skill, run `bin/port-skills`, read `git diff ports/`.
 
-## Use with Claude Code
+## Setup
 
 ```bash
-git clone git@github.com:AlexMold/skills.git
-cd skills
-bin/install-claude-skills          # copies into ~/.claude/skills + ~/.claude/commands
+git clone git@github.com:AlexMold/skills.git && cd skills
+bin/setup                 # check the runtime, then copy the port into ~/.claude
 ```
 
-Then, in any repo: `claude`, and `/spec <task>`, `/build <change-id>`, `/ship-change <change-id>`, `/fix <change-id>`.
+`bin/setup --check` touches nothing.
 
-Reviewer and implementer runs are fresh `claude -p` processes started by `scripts/review.sh` and `scripts/build-run.sh`.
+**If you are an agent:** run `bin/setup`. For every `MISSING` line, run the command it prints, then re-run `bin/setup`. `optional` lines are not blockers.
+
+Really required: `git` and the `claude` CLI. Everything else degrades cleanly - `python3` only for `bin/port-skills`, `timeout`/`gtimeout` only tightens the reviewer command bound, plannotator falls back to plain chat approval, and `strykerjs` / `dependency-cruiser` / `ast-grep` / `knip` are project gates that the review records as `notApplicable` when absent.
 
 ## Use with pi
 
@@ -46,6 +48,3 @@ git add -A && git commit -m "feat(plan-first): ..."
 
 The porter patches pi-only text into the Claude runtime (`agents` CLI -> `claude -p`, pi model names -> Claude aliases, `/ship` -> `/ship-change` because Claude Code ships a built-in `/ship`). If the source text drifts past a patch anchor, it aborts and names the file and the anchor - never a half-port.
 
-## Requirements
-
-`bash`, `python3` (patch step), `git`. The generated runners need the `claude` CLI.

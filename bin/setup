@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Runtime check + install for the plan-first Claude port.
+#   bin/setup          check, then install the skill into ~/.claude
+#   bin/setup --check  check only, touch nothing
+# Exits 1 while a required tool is missing. Install the MISSING lines, re-run.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+check_only=0
+[ "${1:-}" = --check ] && check_only=1
+miss=0
+
+need() { # name, how to install
+  if command -v "$1" >/dev/null 2>&1; then
+    printf 'ok        %-10s %s\n' "$1" "$(command -v "$1")"
+  else
+    printf 'MISSING   %-10s %s\n' "$1" "$2"
+    miss=1
+  fi
+}
+opt() { # name, how to install, why
+  if command -v "$1" >/dev/null 2>&1; then
+    printf 'ok        %-10s %s\n' "$1" "$(command -v "$1")"
+  else
+    printf 'optional  %-10s not found\n          -> %s   (%s)\n' "$1" "$2" "$3"
+  fi
+}
+
+echo "required"
+need git    "xcode-select --install   (macOS) / apt install git"
+need claude "npm i -g @anthropic-ai/claude-code"
+
+echo
+echo "optional - the flow degrades, it does not break"
+opt python3 "brew install python3"      "only to regenerate the port (bin/port-skills)"
+opt timeout "comes with Linux"          "60 s bound in reviewer prompts; macOS: brew install coreutils"
+opt gtimeout "brew install coreutils"   "same bound on macOS"
+opt rsync   "brew install rsync"        "bin/publish-skills"
+opt gh      "brew install gh"           "gh cs cp into a Codespace"
+
+cat <<'EOF'
+skipped (no binary to check)
+  plannotator        pi extension @plannotator/pi-extension; in Claude Code the
+                     pre-code annotation gate falls back to plain chat approval
+  strykerjs          project gate: npm i -D @stryker-mutator/core (only if the repo uses it)
+  dependency-cruiser project gate: npm i -D dependency-cruiser (only if the repo uses it)
+  ast-grep           project gate: npm i -g @ast-grep/cli  (only if the repo uses it)
+  knip               project gate: npm i -D knip           (only if the repo uses it)
+EOF
+
+echo
+if [ "$miss" -ne 0 ]; then
+  echo "install the MISSING lines above, then re-run bin/setup"
+  exit 1
+fi
+[ "$check_only" -eq 1 ] && exit 0
+
+"$root/bin/install-claude-skills"
