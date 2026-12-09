@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Copy the committed Claude ports into ~/.claude so Claude Code loads them.
+# Pi keeps reading the sources through ~/.pi/agent/skills (bin/link-skills).
+#   install-claude-skills           copy ports/claude/.claude -> ~/.claude
+#   install-claude-skills --dry-run show what would be copied
+set -euo pipefail
+
+HOME_REPO=${HOME_REPO:-$HOME/workplace/home}
+CLAUDE_HOME=${CLAUDE_HOME:-$HOME/.claude}
+src=$HOME_REPO/ports/claude/.claude
+dry=0
+[ "${1:-}" = --dry-run ] && dry=1
+
+[ -d "$src/skills" ] || { echo "no $src/skills - run bin/port-skills first" >&2; exit 1; }
+
+for d in "$src"/skills/*/; do
+  name=$(basename "$d")
+  dst=$CLAUDE_HOME/skills/$name
+  if [ "$dry" -eq 1 ]; then echo "skill:   $dst"; continue; fi
+  mkdir -p "$CLAUDE_HOME/skills"
+  rm -rf "$dst"
+  cp -R "$src/skills/$name" "$dst"
+  echo "skill:   $dst"
+done
+
+mkdir -p "$CLAUDE_HOME/commands"
+names=" "
+for f in "$src"/commands/*.md; do
+  [ -f "$f" ] || continue
+  name=$(basename "$f")
+  names="$names$name "
+  if [ "$dry" -eq 1 ]; then echo "command: $CLAUDE_HOME/commands/$name"; continue; fi
+  cp "$f" "$CLAUDE_HOME/commands/$name"
+  echo "command: $CLAUDE_HOME/commands/$name"
+done
+
+# A generated command that no longer exists (renamed, folded) is still loaded by
+# Claude Code until it is removed. Drop our own stale ones into a backup dir.
+[ "$dry" -eq 1 ] && exit 0
+bakdir="$CLAUDE_HOME/commands-bak-$(date +%Y%m%d-%H%M%S)"
+for f in "$CLAUDE_HOME"/commands/*.md; do
+  [ -f "$f" ] || continue
+  name=$(basename "$f")
+  case $names in *" $name "*) continue ;; esac
+  if grep -q "plan-first" "$f" 2>/dev/null; then
+    mkdir -p "$bakdir"
+    mv "$f" "$bakdir/$name"
+    echo "stale:   $bakdir/$name"
+  fi
+done

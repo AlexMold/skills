@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Regenerate the Claude Code port of every skill that ships port-to-claude.sh.
+# The output is committed: `git diff ports/` shows exactly what changed in the port.
+#   port-skills            regenerate ports/claude/
+#   port-skills --dry-run  list the skills that have a porter, change nothing
+set -euo pipefail
+
+HOME_REPO=${HOME_REPO:-$HOME/workplace/home}
+cd "$HOME_REPO"
+out=ports/claude/.claude
+dry=0
+[ "${1:-}" = --dry-run ] && dry=1
+
+[ "$dry" -eq 1 ] || rm -rf "$out"   # generated tree: rebuild clean, no porter backups
+
+found=0
+for p in skills/*/port-to-claude.sh; do
+  [ -f "$p" ] || continue
+  name=$(basename "$(dirname "$p")")
+  say_name="port: $name -> $out/skills/$name"
+  if [ "$dry" -eq 1 ]; then echo "$say_name"; found=1; continue; fi
+  echo "$say_name"
+  bash "$p" --force --dest "$out/skills/$name" --commands "$out/commands" \
+    --command-skill-path ".claude/skills/$name" | sed 's/^/  /'
+  found=1
+done
+
+[ "$found" -eq 1 ] || { echo "no skills/*/port-to-claude.sh in $HOME_REPO" >&2; exit 1; }
+[ "$dry" -eq 1 ] && exit 0
+
+if git rev-parse --git-dir >/dev/null 2>&1 && ! git diff --quiet -- ports/claude 2>/dev/null; then
+  echo "ports changed - review the diff and commit ports/claude/"
+else
+  echo "ports unchanged"
+fi
